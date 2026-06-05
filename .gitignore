@@ -1,0 +1,39 @@
+# Secrets
+.env
+.env.local
+*.secret
+
+# Bind-mounted volumes (huge, regenerated on deploy)
+# weights/ ~23 GB model checkpoints, download via SERVER.md §6
+# repos/   ~7.4 GB git clones, fetched via setup_lam.sh
+# inputs/  raw user uploads — possibly PII
+weights/
+repos/
+inputs/
+
+# Output artifacts & runtime data
+outputs/_chat_logs/
+outputs/_uploads/
+outputs/voices/
+outputs/avatars/
+
+# Built / sample artifacts (rebuildable, large)
+outputs/*.mp4
+outputs/*.ply
+outputs/*.zip
+outputs/a2e_libai.json
+outputs/demo.html
+scripts/renderer.js
+
+# Python / OS
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
+
+# Editor
+.vscode/
+.idea/
+*.swp
+*.swo

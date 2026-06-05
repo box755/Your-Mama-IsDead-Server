@@ -1,0 +1,39 @@
+services:
+  lam:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: lam
+    env_file:
+      - .env                            # JWT_SECRET + LLM + avatar tunables
+    ports:
+      - "8011:8011"
+      - "8012:8012"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    volumes:
+      - ./repos:/workspace/repos          # 3 cloned LAM repos
+      - ./weights:/workspace/weights      # HF / ModelScope downloads (~10 GB)
+      - ./inputs:/workspace/inputs        # user image + audio for testing
+      - ./outputs:/workspace/outputs      # avatar zips, demo videos, frames
+      - ./scripts:/workspace/scripts:ro   # setup + driver scripts
+      - hf_cache:/root/.cache/huggingface # extra HF cache for transformers
+      - torch_cache:/root/.cache/torch    # torch hub cache (face_alignment etc.)
+      - venvs:/workspace/venvs            # isolated venvs (tts uses torch 2.8)
+    working_dir: /workspace
+    tty: true
+    stdin_open: true
+    command: ["bash", "-c", "tail -f /dev/null"]
+
+volumes:
+  hf_cache:
+    driver: local
+  torch_cache:
+    driver: local
+  venvs:
+    driver: local

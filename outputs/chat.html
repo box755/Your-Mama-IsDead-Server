@@ -1,0 +1,741 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <title>AI Avatar — 即時對話</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: #0b0e13; color: #e8e8e8;
+                 font-family: system-ui, "Noto Sans TC", sans-serif; height: 100%; }
+    #app { position: fixed; inset: 0; }
+    .panel {
+      position: fixed; right: 16px; top: 16px; width: 360px;
+      max-height: calc(100vh - 32px); display: flex; flex-direction: column;
+      background: rgba(15,18,24,0.88); padding: 12px; border-radius: 10px;
+      backdrop-filter: blur(6px); z-index: 10; box-shadow: 0 6px 24px rgba(0,0,0,0.4);
+    }
+    .panel h2 { margin: 0 0 8px 0; font-size: 14px; font-weight: 600; color: #9bbcff; }
+    .status { font-size: 12px; color: #7a8493; margin-bottom: 8px; }
+    .status .ok { color: #6df76d; } .status .err { color: #ff6b6b; }
+    .history {
+      flex: 1; overflow-y: auto; background: #0e1420; border-radius: 6px;
+      padding: 8px; font-size: 13px; line-height: 1.5; min-height: 200px;
+    }
+    .msg { margin-bottom: 10px; }
+    .msg .who { font-size: 11px; color: #7a8493; text-transform: uppercase; }
+    .msg.user .who { color: #ffb37a; }
+    .msg.bot .who { color: #9bbcff; }
+    .row { display: flex; gap: 6px; margin-top: 8px; }
+    .row input {
+      flex: 1; background: #0e1420; color: #fff; border: 1px solid #2c3550;
+      border-radius: 6px; padding: 8px 10px; font-size: 14px; outline: none;
+    }
+    .row input:focus { border-color: #4a73d6; }
+    .row button {
+      background: #2563eb; color: white; border: none; border-radius: 6px;
+      padding: 8px 14px; font-size: 13px; cursor: pointer;
+    }
+    .row button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .footer { font-size: 11px; color: #5b6580; margin-top: 6px; }
+    .voice-row {
+      display: flex; gap: 6px; align-items: center; margin-bottom: 8px;
+      font-size: 12px;
+    }
+    .voice-row select {
+      flex: 1; background: #0e1420; color: #fff; border: 1px solid #2c3550;
+      border-radius: 5px; padding: 4px 6px; font-size: 12px;
+    }
+    .voice-row button {
+      background: #1e3a8a; color: white; border: none; border-radius: 5px;
+      padding: 4px 8px; font-size: 11px; cursor: pointer;
+    }
+    .voice-row button.rec { background: #b91c1c; }
+    .voice-row button.rec.active { background: #ef4444; animation: pulse 1s infinite; }
+    @keyframes pulse { 50% { opacity: 0.55; } }
+    .voice-row button:disabled { opacity: 0.4; cursor: not-allowed; }
+    .upload-msg { font-size: 11px; color: #9bbcff; margin-bottom: 4px; min-height: 14px; }
+    .upload-msg.err { color: #ff6b6b; }
+  </style>
+</head>
+<body>
+  <div id="app"></div>
+  <div class="panel">
+    <h2>AI Avatar 即時對話</h2>
+    <div class="status" id="status">啟動中…</div>
+    <div class="voice-row">
+      <span style="color:#9bbcff;">頭像：</span>
+      <select id="avatarSel"><option value="my_avatar">my_avatar</option></select>
+      <button id="avatarUploadBtn" title="上傳一張清晰正面照，~40s 建模">上傳照片</button>
+      <input id="avatarUploadFile" type="file" accept="image/*" hidden />
+    </div>
+    <div class="upload-msg" id="avatarMsg"></div>
+    <div class="voice-row">
+      <span style="color:#9bbcff;">聲音：</span>
+      <select id="voiceSel"><option value="libai">libai (預設)</option></select>
+      <button id="recBtn" class="rec" title="錄 6 秒參考聲">● 錄</button>
+      <button id="uploadBtn" title="上傳 wav/mp3/m4a">上傳</button>
+      <input id="uploadFile" type="file" accept="audio/*" hidden />
+    </div>
+    <div class="upload-msg" id="uploadMsg"></div>
+    <div class="history" id="history"></div>
+    <div class="row">
+      <input id="inp" type="text" placeholder="說點什麼…" autocomplete="off" />
+      <button id="send" disabled>送出</button>
+    </div>
+    <div class="footer">Enter 送出。錄音時請保持安靜環境，6 秒乾淨單一語者最佳。</div>
+  </div>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.157.0/build/three.module.js",
+      "gaussian-splat-renderer-for-lam": "https://cdn.jsdelivr.net/npm/gaussian-splat-renderer-for-lam@0.0.9-alpha.2/build/gaussian-splat-renderer-for-lam.module.js"
+    }
+  }
+  </script>
+
+  <script type="module">
+    import * as LAM from 'gaussian-splat-renderer-for-lam';
+    import * as THREE from 'three';
+
+    const statusEl  = document.getElementById('status');
+    const histEl    = document.getElementById('history');
+    const inpEl     = document.getElementById('inp');
+    const sendBtn   = document.getElementById('send');
+    const voiceSel  = document.getElementById('voiceSel');
+    const recBtn    = document.getElementById('recBtn');
+    const uploadBtn = document.getElementById('uploadBtn');
+    const uploadFile= document.getElementById('uploadFile');
+    const uploadMsg = document.getElementById('uploadMsg');
+    const avatarSel        = document.getElementById('avatarSel');
+    const avatarUploadBtn  = document.getElementById('avatarUploadBtn');
+    const avatarUploadFile = document.getElementById('avatarUploadFile');
+    const avatarMsg        = document.getElementById('avatarMsg');
+    const setStatus = (html, cls) => statusEl.innerHTML = `<span class="${cls||''}">${html}</span>`;
+    const setUploadMsg = (t, cls='') => { uploadMsg.textContent = t; uploadMsg.className = 'upload-msg ' + cls; };
+    const setAvatarMsg = (t, cls='') => { avatarMsg.textContent = t; avatarMsg.className = 'upload-msg ' + cls; };
+
+    // -------- avatar render bootstrap (same defences as demo.html) ---------
+    // CRITICAL: this is the FIXED A2E / ARKit channel order. The 52-d frames
+    // we receive from the backend are indexed in THIS order, regardless of how
+    // splatMesh.morphTargetDictionary happens to iterate. Mismatched ordering
+    // sends jawOpen / mouthSmile / etc. into the wrong morph slot and the
+    // mouth visibly stops responding while the data is fine. Source:
+    // LAM_Audio2Expression/models/utils.py:ARKitBlendShape.
+    const A2E_CHANNEL_NAMES = [
+      'browDownLeft','browDownRight','browInnerUp','browOuterUpLeft','browOuterUpRight',
+      'cheekPuff','cheekSquintLeft','cheekSquintRight',
+      'eyeBlinkLeft','eyeBlinkRight',
+      'eyeLookDownLeft','eyeLookDownRight','eyeLookInLeft','eyeLookInRight',
+      'eyeLookOutLeft','eyeLookOutRight','eyeLookUpLeft','eyeLookUpRight',
+      'eyeSquintLeft','eyeSquintRight','eyeWideLeft','eyeWideRight',
+      'jawForward','jawLeft','jawOpen','jawRight',
+      'mouthClose','mouthDimpleLeft','mouthDimpleRight','mouthFrownLeft','mouthFrownRight',
+      'mouthFunnel','mouthLeft','mouthLowerDownLeft','mouthLowerDownRight','mouthPressLeft',
+      'mouthPressRight','mouthPucker','mouthRight','mouthRollLower','mouthRollUpper',
+      'mouthShrugLower','mouthShrugUpper','mouthSmileLeft','mouthSmileRight',
+      'mouthStretchLeft','mouthStretchRight','mouthUpperUpLeft','mouthUpperUpRight',
+      'noseSneerLeft','noseSneerRight','tongueOut',
+    ];
+
+    let renderer = null, nameMap = null, bsNames = A2E_CHANNEL_NAMES;
+    let headBone = null, headBoneInitQuat = null, headSkel = null;
+    // Eye bones that we keep locked at bind pose every frame so the eyeballs
+    // don't drift (skin.glb has 264 FLAME bones incl. eye + eyeball joints
+    // that the renderer doesn't otherwise drive).
+    let lockedBones = [];   // [{bone, initQuat}]
+    const _tmpAxis = new THREE.Vector3();
+    const _tmpQuat = new THREE.Quaternion();
+
+    const _f32 = new Float32Array(1);
+    const _u32 = new Uint32Array(_f32.buffer);
+    const encodeFloatToUint = (f) => { _f32[0] = f; return _u32[0]; };
+
+    function buildNameMap(morphDict) {
+      if (!morphDict) return null;
+      const norm = (s) => s.toLowerCase().replace(/[_\-\s]/g, '');
+      const dictByNorm = {}; for (const k of Object.keys(morphDict)) dictByNorm[norm(k)] = k;
+      const names = bsNames || Object.keys(morphDict);
+      const map = {};
+      for (const n of names) { const hit = dictByNorm[norm(n)]; if (hit) map[n] = hit; }
+      return map;
+    }
+
+    // -------- audio + expression pipeline ---------
+    // We use the AudioContext clock as the master timeline.
+    // Chunks are scheduled back-to-back via src.start(nextStartTime).
+    // For expression we keep a `scheduled` queue: each entry has startTime,
+    // endTime, frames (Float32Array of length numFrames*52), numFrames.
+    // buildExpressionData() picks the chunk whose [startTime, endTime] contains
+    // audioCtx.currentTime and returns the per-frame ARKit dict.
+    let audioCtx = null;
+    let nextStartTime = 0;
+    const scheduled = [];        // {startTime, endTime, frames, numFrames}
+    let setExprHits = 0, lastLog = 0;
+
+    // ----- pre-buffer state ----------------------------------------------
+    // IndexTTS2 produces audio at RTF ~2.7 (i.e. slower than real-time per
+    // sentence). If we play the first chunk immediately, audio runs out
+    // before the next chunk finishes synthesizing, producing audible gaps.
+    // We hold incoming chunks until we have ~PREBUFFER_SEC of audio queued
+    // OR the backend signals `done`, whichever first. After that, chunks
+    // schedule back-to-back gap-free.
+    const PREBUFFER_SEC = 3.0;
+    let prebufStarted = false;
+    let prebufHeld = [];            // [{audioBytes, frames, numFrames, fps, poseFrames, duration}]
+    let prebufHeldDuration = 0;
+
+    function ensureAudio() {
+      if (audioCtx) return audioCtx;
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)({sampleRate: 24000});
+      return audioCtx;
+    }
+
+    async function _schedulePlay(audioBytes, frames, numFrames, fps, poseFrames) {
+      const ctx = ensureAudio();
+      if (ctx.state === 'suspended') await ctx.resume();
+      const buf = await ctx.decodeAudioData(audioBytes.slice(0));
+      const src = ctx.createBufferSource();
+      src.buffer = buf; src.connect(ctx.destination);
+      const now = ctx.currentTime;
+      const startAt = Math.max(now + 0.02, nextStartTime);
+      src.start(startAt);
+      const endAt = startAt + buf.duration;
+      nextStartTime = endAt;
+      scheduled.push({ startTime: startAt, endTime: endAt, frames, numFrames, fps, poseFrames });
+      while (scheduled.length > 16) scheduled.shift();
+    }
+
+    async function _decodeDuration(audioBytes) {
+      // Cheap WAV header parse so we know how much audio is already queued
+      // BEFORE actually decoding (decodeAudioData is async + somewhat costly).
+      try {
+        const v = new DataView(audioBytes);
+        const sr = v.getUint32(24, true);
+        const dataLen = v.getUint32(40, true);
+        const channels = v.getUint16(22, true);
+        const bitsPerSample = v.getUint16(34, true);
+        return dataLen / (sr * channels * (bitsPerSample / 8));
+      } catch (_) { return 1.0; }
+    }
+
+    async function flushPrebuffer() {
+      prebufStarted = true;
+      const items = prebufHeld;
+      prebufHeld = [];
+      prebufHeldDuration = 0;
+      for (const it of items) {
+        await _schedulePlay(it.audioBytes, it.frames, it.numFrames, it.fps, it.poseFrames);
+      }
+    }
+
+    async function scheduleChunk(audioBytes, frames, numFrames, fps, poseFrames) {
+      if (prebufStarted) {
+        return _schedulePlay(audioBytes, frames, numFrames, fps, poseFrames);
+      }
+      const dur = await _decodeDuration(audioBytes);
+      prebufHeld.push({ audioBytes, frames, numFrames, fps, poseFrames, duration: dur });
+      prebufHeldDuration += dur;
+      if (prebufHeldDuration >= PREBUFFER_SEC) {
+        await flushPrebuffer();
+      }
+    }
+
+    function activeChunkAt(t) {
+      // scan from latest to earliest — most recent chunk is the active one
+      for (let i = scheduled.length - 1; i >= 0; i--) {
+        const c = scheduled[i];
+        if (t >= c.startTime - 0.01 && t < c.endTime + 0.05) return c;
+      }
+      return null;
+    }
+
+    // ----- idle micro-animation -------------------------------------------
+    // Drives the face when no chunk is active so the avatar looks "alive":
+    //   - eye saccades: target eye-look position drifts every 1.5–3.5 s,
+    //     smoothed by a low-pass towards the current target (no pop)
+    //   - blinks: every 3–6 s, 150 ms triangle
+    //   - head sway: low-amp 2-axis Lissajous (~0.15 Hz, ±0.022 rad)
+    //   - faint smile + brow micro-drift so the face never freezes
+    // All numbers are conservative; raise if you want a livelier idle.
+    const idle = {
+      eyeTarget: { ip: 0, op: 0, up: 0, dn: 0 }, // EyeLookIn/Out/Up/Down [-1, 1]
+      eyeCur:    { ip: 0, op: 0, up: 0, dn: 0 },
+      nextSaccadeAt: 0,
+      nextBlinkAt: 0,
+      blinkUntil: 0,
+      smile: 0,                                 // ⇐ baseline near 0; the visible smile
+                                                //   came from this being default 0.04
+      brow:  0,
+      startedAt: 0,
+      // Constant gentle lip-seal so the resting mouth doesn't look slack
+      // when no chunk is active. ARKit channels:
+      //   26 mouthClose      — pulls lips together
+      //   38 mouthRollLower  — tucks lower lip in slightly
+      //   39 mouthRollUpper  — tucks upper lip in slightly
+      // Tiny values; only applied during idle (no active chunk).
+      restMouthClose: 0.18,
+      restMouthRollL: 0.04,
+      restMouthRollU: 0.04,
+    };
+    function _rand(a, b) { return a + Math.random() * (b - a); }
+    function newSaccade(now) {
+      const dir = Math.random();
+      const amp = _rand(0.05, 0.20);
+      idle.eyeTarget.ip = (dir < 0.4) ? amp : 0;
+      idle.eyeTarget.op = (dir >= 0.4 && dir < 0.8) ? amp : 0;
+      idle.eyeTarget.up = (Math.random() < 0.35) ? _rand(0.03, 0.10) : 0;
+      idle.eyeTarget.dn = (Math.random() < 0.35) ? _rand(0.03, 0.10) : 0;
+      idle.nextSaccadeAt = now + _rand(1.5, 3.5);
+    }
+    function fillIdleExpression(out, dict, audioT) {
+      if (!idle.startedAt) idle.startedAt = audioT;
+      const t = audioT - idle.startedAt;
+      // saccade scheduling
+      if (audioT >= idle.nextSaccadeAt) newSaccade(audioT);
+      // smooth toward target (~150 ms time constant @ 30 fps ≈ 0.18 per frame)
+      const k = 0.18;
+      for (const ch of ['ip','op','up','dn'])
+        idle.eyeCur[ch] += (idle.eyeTarget[ch] - idle.eyeCur[ch]) * k;
+      // blink scheduling
+      if (audioT >= idle.nextBlinkAt) {
+        idle.blinkUntil = audioT + 0.15;
+        idle.nextBlinkAt = audioT + _rand(3, 6);
+      }
+      const blinkPhase = idle.blinkUntil - audioT;            // 0..0.15
+      const blink = blinkPhase > 0
+        ? Math.sin(Math.PI * (1 - blinkPhase / 0.15)) * 0.95
+        : 0;
+      // Slow micro-smile / brow drift — baseline at 0 so resting face is
+      // truly neutral. The sin terms make it occasionally lift briefly.
+      idle.smile = 0.008 * (Math.sin(t * 0.13) + 0.5);  // range ~[-0.004, +0.012]
+      idle.brow  = 0.015 * Math.sin(t * 0.21 + 1.7);
+      // write into ARKit channel names; nameMap routes to dict keys
+      const set = (arkitName, v) => {
+        const tgt = nameMap?.[arkitName];
+        if (tgt && (tgt in dict)) out[tgt] = (out[tgt] || 0) + v;
+      };
+      set('eyeBlinkLeft',   blink);
+      set('eyeBlinkRight',  blink);
+      set('eyeLookInLeft',  idle.eyeCur.ip);
+      set('eyeLookInRight', idle.eyeCur.ip);
+      set('eyeLookOutLeft', idle.eyeCur.op);
+      set('eyeLookOutRight',idle.eyeCur.op);
+      set('eyeLookUpLeft',  idle.eyeCur.up);
+      set('eyeLookUpRight', idle.eyeCur.up);
+      set('eyeLookDownLeft', idle.eyeCur.dn);
+      set('eyeLookDownRight',idle.eyeCur.dn);
+      set('mouthSmileLeft',  Math.max(0, idle.smile));
+      set('mouthSmileRight', Math.max(0, idle.smile));
+      set('browInnerUp',     Math.max(0, idle.brow));
+      // Rest-pose lip seal — keeps the mouth visually closed at idle, since
+      // the FLAME/ARKit rig's neutral pose has the lips slightly parted,
+      // which combined with our 3DGS reconstruction reads as "mouth open".
+      // Backend NEVER sends mouthClose during speech, so this can't fight
+      // jawOpen — only applies while the active-chunk branch is inactive.
+      set('mouthClose',     idle.restMouthClose);
+      set('mouthRollLower', idle.restMouthRollL);
+      set('mouthRollUpper', idle.restMouthRollU);
+    }
+
+    function buildExpressionData() {
+      setExprHits++;
+      const out = {};
+      const sm = renderer?.viewer?.splatMesh;
+      const dict = sm?.morphTargetDictionary;
+      if (!dict || !audioCtx) {
+        if (dict) for (const k of Object.keys(dict)) out[k] = 0;
+        return out;
+      }
+      // default zero
+      for (const k of Object.keys(dict)) out[k] = 0;
+      const c = activeChunkAt(audioCtx.currentTime);
+      if (!c) {
+        fillIdleExpression(out, dict, audioCtx.currentTime);
+        return out;
+      }
+      let local = (audioCtx.currentTime - c.startTime) * c.fps;
+      let fi = Math.floor(local);
+      if (fi < 0) fi = 0;
+      if (fi >= c.numFrames) fi = c.numFrames - 1;
+      const off = fi * 52;
+      if (nameMap && bsNames) {
+        for (let k = 0; k < 52; k++) {
+          const tgt = nameMap[bsNames[k]];
+          if (tgt !== undefined && (tgt in dict)) out[tgt] = c.frames[off + k];
+        }
+      } else {
+        // fall back to passing dict keys positionally
+        const keys = Object.keys(dict);
+        const n = Math.min(52, keys.length);
+        for (let k = 0; k < n; k++) out[keys[k]] = c.frames[off + k];
+      }
+      return out;
+    }
+
+    function installDrivers() {
+      const sm = renderer?.viewer?.splatMesh;
+      if (!sm) return;
+      renderer.getExpressionData = buildExpressionData;
+      if (!renderer.mixer)       renderer.mixer       = { update(){} };
+      if (!renderer.animManager) renderer.animManager = { update(){}, dispose(){} };
+      // bsNames is the FIXED A2E_CHANNEL_NAMES; nameMap routes them to the
+      // actual morphTargetDictionary keys (case + snake-tolerant).
+      if (sm.morphTargetDictionary) nameMap = buildNameMap(sm.morphTargetDictionary);
+      if (!renderer.__wrapped) {
+        const orig = renderer.setExpression?.bind(renderer);
+        if (orig) {
+          renderer.setExpression = function () {
+            applyHeadPose();   // overwrite head bone BEFORE bone-texture upload
+            orig();
+            try {
+              if (sm.updateBoneMatrixTexture && sm.splatDataTextures?.boneMatrix) {
+                sm.updateBoneMatrixTexture(false);
+              }
+            } catch (_) {}
+          };
+          renderer.__wrapped = true;
+        }
+      }
+      const bsCountU = sm.material?.uniforms?.bsCount;
+      if (bsCountU && (bsCountU.value === 0 || bsCountU.value == null)) {
+        bsCountU.value = sm.morphTargetDictionary ? Object.keys(sm.morphTargetDictionary).length : 52;
+      }
+      // Cache the head bone (named 'head' per the LAM_WebRender convention)
+      // AND every eye-ish bone — we lock those to bind pose each frame so the
+      // 264-bone skeleton doesn't drift eyeballs sideways.
+      if (!headBone) {
+        const candidates = [
+          sm.flameModel?.skeleton, sm.skeleton,
+          renderer.viewer?.skeleton, renderer.skeleton,
+        ].filter(Boolean);
+        for (const sk of candidates) {
+          if (!sk.bones?.length) continue;
+          const b = sk.bones.find(b => b.name === 'head');
+          if (b) {
+            headBone = b; headSkel = sk;
+            headBoneInitQuat = b.quaternion.clone();
+            console.log(`[chat] head bone found in skeleton (${sk.bones.length} bones)`);
+          }
+          // Lock only the eyeball joints (`lEye` / `rEye` plus their
+          // `_end` siblings) — NOT any bone whose name happens to contain
+          // "eye" (the 32 eyelid bones contain "Eyelid" and MUST stay free
+          // to drive blinks). Also exclude anything with "lid", "brow",
+          // "socket" defensively.
+          const eyeLike = sk.bones.filter(b => {
+            const n = (b.name || '').toLowerCase();
+            if (/lid|brow|socket|lash/.test(n)) return false;
+            return /^(l|r|left|right)[_\- ]?(eye|eyeball)(_end)?$/.test(n)
+                || /^(eye|eyeball)[_\- ]?(l|r|left|right)(_end)?$/.test(n);
+          });
+          for (const b of eyeLike) {
+            lockedBones.push({ bone: b, initQuat: b.quaternion.clone() });
+          }
+          if (eyeLike.length) {
+            console.log(`[chat] locking ${eyeLike.length} eye-ish bones:`,
+                        eyeLike.map(b => b.name));
+          }
+          if (headBone) break;
+        }
+        if (!headBone) console.warn('[chat] no head bone — pose will be ignored');
+      }
+    }
+
+    function lockEyes() {
+      for (const e of lockedBones) {
+        e.bone.quaternion.copy(e.initQuat);
+        e.bone.updateMatrixWorld(true);
+      }
+    }
+
+    function applyHeadPose() {
+      if (!headBone || !headBoneInitQuat || !audioCtx) return;
+      const c = activeChunkAt(audioCtx.currentTime);
+      let x = 0, y = 0, z = 0;
+      if (c && c.poseFrames) {
+        const local = (audioCtx.currentTime - c.startTime) * c.fps;
+        let fi = Math.floor(local);
+        if (fi < 0) fi = 0;
+        if (fi >= c.numFrames) fi = c.numFrames - 1;
+        const off = fi * 3;
+        x = c.poseFrames[off]; y = c.poseFrames[off + 1]; z = c.poseFrames[off + 2];
+      } else {
+        // Idle head sway — slow Lissajous on pitch + yaw, tiny roll noise.
+        // Two slightly off-multiple frequencies give a non-repeating feel
+        // without an explicit RNG step per frame.
+        const t = audioCtx.currentTime;
+        x = 0.018 * Math.sin(t * 0.40);                 // pitch ±1°
+        y = 0.022 * Math.sin(t * 0.27 + 1.3);           // yaw   ±1.25°
+        z = 0.008 * Math.sin(t * 0.19 + 2.4);           // roll  ±0.46°
+      }
+      const len = Math.hypot(x, y, z);
+      if (len < 1e-6) {
+        headBone.quaternion.copy(headBoneInitQuat);
+      } else {
+        _tmpAxis.set(x / len, y / len, z / len);
+        _tmpQuat.setFromAxisAngle(_tmpAxis, len);
+        headBone.quaternion.multiplyQuaternions(headBoneInitQuat, _tmpQuat);
+      }
+      headBone.updateMatrixWorld(true);
+      lockEyes();
+      try { headSkel?.update?.(); } catch (_) {}
+    }
+
+    // Cache the {label -> url} map from /avatars so the URL param can be a
+    // simple label like "myface" while loading happens from /static/avatars/...
+    let avatarMap = {};
+
+    async function refreshAvatars(selectLabel) {
+      try {
+        const r = await fetch('/avatars'); const j = await r.json();
+        const prev = selectLabel ?? avatarSel.value;
+        avatarMap = {};
+        avatarSel.innerHTML = '';
+        for (const a of j.avatars) {
+          avatarMap[a.label] = a.url;
+          const opt = document.createElement('option');
+          opt.value = a.label;
+          opt.textContent = a.builtin ? `${a.label} (內建)` : `${a.label} (你上傳)`;
+          avatarSel.appendChild(opt);
+        }
+        if ([...avatarSel.options].some(o => o.value === prev)) avatarSel.value = prev;
+      } catch (e) { console.warn('refreshAvatars', e); }
+    }
+
+    async function loadAvatar() {
+      setStatus('載入 avatar…');
+      await refreshAvatars();
+      const wanted = new URLSearchParams(location.search).get('avatar') || 'my_avatar';
+      const url = avatarMap[wanted] || avatarMap['my_avatar'] || '/static/my_avatar.zip';
+      avatarSel.value = avatarMap[wanted] ? wanted : 'my_avatar';
+      renderer = await LAM.GaussianSplatRenderer.getInstance(
+        document.getElementById('app'),
+        url,
+        { getExpressionData: buildExpressionData }
+      );
+      window.renderer = renderer;
+      installDrivers();
+      requestAnimationFrame(installDrivers);  // re-wire once splatMesh is hot
+      setStatus('Avatar 就緒 ✓', 'ok');
+    }
+
+    // Switching avatars rebuilds GL state cleanly via a page reload — the
+    // renderer doesn't expose a swap-in-place API.
+    avatarSel.addEventListener('change', () => {
+      const u = new URL(location.href);
+      u.searchParams.set('avatar', avatarSel.value);
+      location.href = u.toString();
+    });
+
+    // ---------- avatar upload (image → LAM 3DGS rebuild) ----------
+    avatarUploadBtn.addEventListener('click', () => avatarUploadFile.click());
+    avatarUploadFile.addEventListener('change', async () => {
+      const f = avatarUploadFile.files[0]; if (!f) return;
+      const label = prompt('幫這個 avatar 命名（英數+底線）：',
+                           f.name.replace(/\.[^.]+$/, '')) || '';
+      if (!label.trim()) { avatarUploadFile.value = ''; return; }
+      const safe = label.trim();
+      avatarUploadBtn.disabled = true;
+      sendBtn.disabled = true;
+      const fd = new FormData();
+      fd.append('label', safe);
+      fd.append('file', f, f.name);
+      setAvatarMsg(`「${safe}」建模中… 約 30–45 秒，請稍候 ⏳`);
+      const started = Date.now();
+      // Ping the message every second so user knows it's not stuck
+      const ticker = setInterval(() => {
+        const sec = Math.floor((Date.now() - started) / 1000);
+        setAvatarMsg(`「${safe}」建模中… ${sec}s 已過`);
+      }, 1000);
+      try {
+        const r = await fetch('/upload_avatar', { method: 'POST', body: fd });
+        clearInterval(ticker);
+        const j = await r.json();
+        if (!r.ok) {
+          setAvatarMsg(`錯誤：${j.error || j.detail || r.status}`, 'err');
+          console.error(j);
+          return;
+        }
+        setAvatarMsg(`「${j.label}」建模完成 ${j.took_sec}s — 重新載入頁面套用…`);
+        await refreshAvatars(j.label);
+        // reload with new ?avatar= so renderer state is clean
+        const u = new URL(location.href);
+        u.searchParams.set('avatar', j.label);
+        location.href = u.toString();
+      } catch (e) {
+        clearInterval(ticker);
+        setAvatarMsg('上傳失敗：' + e.message, 'err');
+      } finally {
+        avatarUploadBtn.disabled = false;
+        avatarUploadFile.value = '';
+      }
+    });
+
+    // -------- chat UI ---------
+    let currentBotEl = null;
+    function appendUser(text) {
+      const d = document.createElement('div');
+      d.className = 'msg user';
+      d.innerHTML = `<div class="who">YOU</div><div></div>`;
+      d.lastChild.textContent = text;
+      histEl.appendChild(d);
+      histEl.scrollTop = histEl.scrollHeight;
+    }
+    function startBot() {
+      const d = document.createElement('div');
+      d.className = 'msg bot';
+      d.innerHTML = `<div class="who">AVATAR</div><div></div>`;
+      histEl.appendChild(d);
+      currentBotEl = d.lastChild;
+      histEl.scrollTop = histEl.scrollHeight;
+    }
+    function appendBot(text) {
+      if (!currentBotEl) startBot();
+      currentBotEl.textContent += text;
+      histEl.scrollTop = histEl.scrollHeight;
+    }
+    function endBot() { currentBotEl = null; }
+
+    // -------- WebSocket ---------
+    let ws = null;
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${proto}://${location.host}/ws`);
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => { setStatus('WS 連線完成 ✓', 'ok'); sendBtn.disabled = false; };
+      ws.onclose = () => { setStatus('WS 斷線。重整頁面重試。', 'err'); sendBtn.disabled = true; };
+      ws.onerror = (e) => { console.error('ws err', e); setStatus('WS 錯誤', 'err'); };
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          const m = JSON.parse(ev.data);
+          if (m.type === 'text_delta')  appendBot(m.text);
+          else if (m.type === 'done')   {
+            endBot(); sendBtn.disabled = false;
+            // Drain any pre-buffer that didn't hit the threshold (short reply)
+            if (!prebufStarted && prebufHeld.length) flushPrebuffer();
+          }
+          else if (m.type === 'error')  { setStatus('錯誤：' + m.msg, 'err'); sendBtn.disabled = false; }
+        } else {
+          // binary chunk: [meta_len:u32 LE][meta_json][wav][frames f32][pose f32?]
+          const data = ev.data;
+          const view = new DataView(data);
+          const metaLen = view.getUint32(0, true);
+          const dec = new TextDecoder('utf-8');
+          const meta = JSON.parse(dec.decode(new Uint8Array(data, 4, metaLen)));
+          const audioStart = 4 + metaLen;
+          const audioEnd   = audioStart + meta.audio_len;
+          const framesEnd  = audioEnd + meta.frames_len;
+          const poseEnd    = framesEnd + (meta.pose_len || 0);
+          const audioBytes = data.slice(audioStart, audioEnd);
+          const frames     = new Float32Array(data.slice(audioEnd, framesEnd));
+          let poseFrames = null;
+          if ((meta.pose_len || 0) > 0 && meta.pose_dim === 3) {
+            poseFrames = new Float32Array(data.slice(framesEnd, poseEnd));
+          }
+          scheduleChunk(audioBytes, frames, meta.num_frames, meta.fps, poseFrames)
+            .catch(e => console.error('schedule failed', e));
+        }
+      };
+    }
+
+    function send() {
+      const t = inpEl.value.trim();
+      if (!t || !ws || ws.readyState !== 1) return;
+      ensureAudio();              // unlock audio on first user gesture
+      appendUser(t); startBot();
+      // Reset pre-buffer for the new turn
+      prebufStarted = false;
+      prebufHeld = [];
+      prebufHeldDuration = 0;
+      ws.send(JSON.stringify({ type: 'user', text: t, voice: voiceSel.value }));
+      inpEl.value = ''; sendBtn.disabled = true;
+    }
+    sendBtn.addEventListener('click', send);
+    inpEl.addEventListener('keydown', e => { if (e.key === 'Enter') send(); });
+
+    // ---------- voice library ----------
+    async function refreshVoices(selectLabel) {
+      try {
+        const r = await fetch('/voices'); const j = await r.json();
+        const prev = selectLabel ?? voiceSel.value;
+        voiceSel.innerHTML = '';
+        for (const v of j.voices) {
+          const opt = document.createElement('option');
+          opt.value = v.label;
+          opt.textContent = v.default ? `${v.label} (預設)` : v.label;
+          voiceSel.appendChild(opt);
+        }
+        if ([...voiceSel.options].some(o => o.value === prev)) voiceSel.value = prev;
+      } catch (e) { console.warn('refreshVoices', e); }
+    }
+
+    async function uploadBlob(blob, label) {
+      const fd = new FormData();
+      fd.append('label', label);
+      fd.append('file', blob, label + '.bin');
+      setUploadMsg(`上傳「${label}」…`);
+      const r = await fetch('/upload_voice', { method: 'POST', body: fd });
+      const j = await r.json();
+      if (!r.ok) { setUploadMsg(`錯誤：${j.error || j.detail || r.status}`, 'err'); return; }
+      setUploadMsg(`已加入「${j.label}」(${Math.round(j.size/1024)}KB) ✓`);
+      await refreshVoices(j.label);
+    }
+
+    uploadBtn.addEventListener('click', () => uploadFile.click());
+    uploadFile.addEventListener('change', async () => {
+      const f = uploadFile.files[0]; if (!f) return;
+      const label = prompt('幫這段聲音命名（英數+底線）：', f.name.replace(/\.[^.]+$/, '')) || '';
+      if (!label.trim()) return;
+      await uploadBlob(f, label.trim());
+      uploadFile.value = '';
+    });
+
+    // ---------- browser recording (6 s) ----------
+    let mediaRec = null, recChunks = [];
+    recBtn.addEventListener('click', async () => {
+      if (mediaRec && mediaRec.state === 'recording') {
+        mediaRec.stop();
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, sampleRate: 24000 } });
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+          ? 'audio/webm;codecs=opus' : 'audio/webm';
+        mediaRec = new MediaRecorder(stream, { mimeType: mime });
+        recChunks = [];
+        mediaRec.ondataavailable = e => { if (e.data.size > 0) recChunks.push(e.data); };
+        mediaRec.onstop = async () => {
+          stream.getTracks().forEach(t => t.stop());
+          recBtn.classList.remove('active');
+          recBtn.textContent = '● 錄';
+          const blob = new Blob(recChunks, { type: mime });
+          const label = prompt('幫這段聲音命名（英數+底線）：', 'myvoice') || '';
+          if (label.trim()) await uploadBlob(blob, label.trim());
+        };
+        mediaRec.start();
+        recBtn.classList.add('active');
+        recBtn.textContent = '■ 停止';
+        // auto-stop after 6 s
+        setTimeout(() => { try { if (mediaRec?.state === 'recording') mediaRec.stop(); } catch(_){} }, 6000);
+      } catch (e) {
+        setUploadMsg('無法取得麥克風：' + e.message, 'err');
+      }
+    });
+
+    // Telemetry log
+    function loop() {
+      const now = performance.now();
+      if (now - lastLog > 2000) {
+        const t = audioCtx?.currentTime ?? -1;
+        console.log(`[chat] audioT=${t.toFixed?.(2)} scheduled=${scheduled.length} setExpr/2s=${setExprHits}`);
+        setExprHits = 0; lastLog = now;
+      }
+      requestAnimationFrame(loop);
+    }
+
+    await loadAvatar();
+    await refreshVoices();
+    connect();
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
